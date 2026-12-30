@@ -353,7 +353,7 @@
     .filter-group::-webkit-scrollbar { display: none; }
 
     @media (max-width: 520px) {
-      header { padding: 12px 14px; }
+      header { padding: max(2px, env(safe-area-inset-top, 0px)) 14px 10px; }
       .btn { padding: 8px 11px; }
       main { padding: 28px 14px; }
       .detail-cover { width: 104px; height: 104px; }
@@ -432,6 +432,11 @@
     .track-meta, .track-text { flex: 1; min-width: 0; }
     .track-row > :last-child { flex-shrink: 0; }
     .full-meta { min-width: 0; }
+    /* iPhone: tiene la barra in basso lontana dagli angoli stondati */
+    @media (pointer: coarse) {
+      .bottom-nav { padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); }
+      #global-player { bottom: calc(48px + max(16px, env(safe-area-inset-bottom, 0px))); }
+    }
   </style>
 </head>
 <body>
@@ -1633,7 +1638,7 @@
           barWidth: 2,
           barGap: 2,
           barRadius: 2,
-          height: 48,
+          height: 30,
           normalize: true,
           dragToSeek: true
         });
@@ -1703,7 +1708,7 @@
         try {
           this.wavesurfer.setOptions(full
             ? { height: document.getElementById('full-player').classList.contains('lyrics-on') ? 72 : (document.documentElement.getAttribute('data-skin') === 'quartz' ? (window.innerWidth <= 520 ? 84 : 120) : (window.innerWidth <= 520 ? 150 : 220)), minPxPerSec: 70, barWidth: 3, barGap: 3, barRadius: 3 }
-            : { height: 48, minPxPerSec: 0, barWidth: 2, barGap: 2, barRadius: 2 });
+            : { height: 30, minPxPerSec: 0, barWidth: 2, barGap: 2, barRadius: 2 });
         } catch (err) { console.warn('Waveform resize:', err); }
       },
 
