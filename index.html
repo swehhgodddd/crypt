@@ -535,10 +535,19 @@
         #view-discover .ia-row{display:block;width:100%;text-align:left;margin-top:8px;overflow-wrap:anywhere}
         #view-discover small{display:block;color:var(--mute)}
         #view-discover a{color:inherit}
+        #view-discover .ia-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:16px;margin-top:12px}
+        #view-discover .ia-card{border:0;padding:0;text-align:left;cursor:pointer;min-width:0;align-self:start;overflow-wrap:anywhere}
+        #view-discover img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block;margin-bottom:10px}
+        #view-discover .album img{box-shadow:5px -5px 0 -1px #555,10px -10px 0 -2px #333;width:calc(100% - 10px);margin-top:10px}
+        #view-discover .single img{border-radius:50%}
+        #view-discover .ia-tag{font-weight:700}
+        #view-discover .ia-head img{width:160px}
+        #view-discover .ia-line{display:flex;gap:8px;align-items:stretch}
+        #view-discover .ia-line .ia-row{flex:1;min-width:0}
+        #view-discover .ia-save{margin-top:8px;cursor:pointer}
       </style>
       <form id="ia-form">
         <input id="ia-q" type="search" placeholder="Artista, titolo, luogo" aria-label="Cerca su Internet Archive">
-        <select id="ia-type" aria-label="Dove cercare"><option value="live">Concerti dal vivo</option><option value="cc">Creative Commons e pubblico dominio</option></select>
         <button>Cerca</button>
       </form>
       <p id="ia-status" aria-live="polite"><small>Ascolta registrazioni da Internet Archive. Solo per uso personale e non commerciale.</small></p>
@@ -4643,12 +4652,11 @@
     ev.preventDefault();
     const words = $('ia-q').value.replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).filter(Boolean);
     if (!words.length) return say('Scrivi cosa cercare.');
-    const scope = $('ia-type').value === 'live' ? 'collection:etree' : '(mediatype:audio AND licenseurl:*creativecommons*)';
-    const q = scope + ' AND -collection:stream_only AND ' + words.map(w => '"' + w + '"').join(' AND ');
+    const q = '(mediatype:audio AND licenseurl:*creativecommons*) AND -collection:stream_only AND ' + words.map(w => '"' + w + '"').join(' AND ');
     const p = new URLSearchParams({ q, rows: 30, output: 'json' });
     ['identifier', 'title', 'creator', 'year', 'licenseurl'].forEach(f => p.append('fl[]', f));
     p.append('sort[]', 'downloads desc');
-    const my = ++seq; out.textContent = ''; say('Cerco…');
+    const my = ++seq; seen.disconnect(); out.textContent = ''; say('Cerco…');
     try {
       const data = await getJSON('https://archive.org/advancedsearch.php?' + p);
       if (my !== seq) return;
@@ -4656,34 +4664,122 @@
     } catch (_) { if (my === seq) say('Ricerca non riuscita. Controlla la connessione e riprova.'); }
   };
 
+  const cache = new Map();
+  const load = d => {
+    if (!cache.has(d.identifier)) cache.set(d.identifier, getJSON('https://archive.org/metadata/' + encodeURIComponent(d.identifier))
+      .catch(e => { cache.delete(d.identifier); throw e; }));
+    return cache.get(d.identifier);
+  };
+  const tracksOf = (d, m) => (m.files || []).filter(f => /\.mp3$/i.test(f.name) && f.private !== 'true')
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+    .map(f => ({ id: 'ia:' + d.identifier + '/' + f.name, title: one(f.title) || f.name.split('/').pop().replace(/\.mp3$/i, ''),
+      artist: one(f.creator) || one(d.creator),
+      seconds: String(f.length || '').split(':').reduce((sum, x) => sum * 60 + Number(x), 0) || 0,
+      audioData: 'https://archive.org/download/' + encodeURIComponent(d.identifier) + '/' + f.name.split('/').map(encodeURIComponent).join('/') }));
+  const clock = n => n ? Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0') : '';
+  const cover = d => { const i = el('img', ''); i.src = 'https://archive.org/services/img/' + encodeURIComponent(d.identifier); i.alt = ''; i.loading = 'lazy'; return i; };
+  const play = (tracks, t) => { say(''); app.playQueue(tracks, t); };
+
+  // disco o brano singolo si sa solo dall'elenco dei file: lo chiede quando la scheda è visibile
+  const seen = new IntersectionObserver(entries => entries.forEach(async en => {
+    if (!en.isIntersecting) return;
+    const card = en.target; seen.unobserve(card);
+    try {
+      const n = tracksOf(card.d, await load(card.d)).length;
+      card.classList.add(n > 1 ? 'album' : n ? 'single' : 'empty');
+      card.tag.textContent = n > 1 ? 'Disco · ' + n + ' brani' : n ? '▶ Brano singolo' : 'Nessun MP3';
+    } catch (_) { card.tag.textContent = ''; }
+  }));
+
+  // salva nella libreria di Crypt, come un file caricato a mano
+  const saved = t => app.data.tracks.some(x => x.source === t.id);
+  let busy = false;
+  const coverData = async d => {
+    try {
+      const r = await fetch('https://archive.org/services/img/' + encodeURIComponent(d.identifier));
+      const b = r.ok ? await r.blob() : null;
+      if (!b || !b.type.startsWith('image/')) return null;
+      return await new Promise(res => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = () => res(null); f.readAsDataURL(b); });
+    } catch (_) { return null; }
+  };
+  async function save(d, tracks, asAlbum, btn) {
+    if (busy) return say('Aspetta che finisca il salvataggio in corso.');
+    busy = true; btn.disabled = true;
+    let done = 0;
+    try {
+      const todo = tracks.filter(t => !saved(t));
+      const cover = await coverData(d);
+      let col = null;
+      for (const t of todo) {
+        say('Salvo ' + (done + 1) + ' di ' + todo.length + ': ' + t.title);
+        const r = await fetch(t.audioData); if (!r.ok) throw new Error(r.status);
+        const file = new File([await r.blob()], t.id.split('/').pop(), { type: 'audio/mpeg' });
+        if (asAlbum && !col) {
+          const title = one(d.title) || d.identifier;
+          col = app.data.collections.find(c => c.source === d.identifier);
+          if (!col) { col = { id: uid('col'), source: d.identifier, title, desc: '', type: 'album', cover, covers: [] }; app.data.collections.push(col); }
+        }
+        const id = uid('track');
+        const path = await app.putAudio(id, file, col ? col.id : null);
+        app.data.tracks.push({ id, source: t.id, ...(path ? { path } : {}), collectionId: col ? col.id : null, title: t.title,
+          ...(t.artist ? { artist: t.artist } : {}), bpm: '---', key: '---', cover: col ? null : cover,
+          description: 'https://archive.org/details/' + d.identifier, credits: one(t.licence) });
+        await app.persistData(); done++;
+      }
+      btn.textContent = '✓ Salvato'; say('Salvato in libreria.');
+    } catch (e) {
+      console.error(e); btn.disabled = false;
+      say('Salvataggio interrotto dopo ' + done + ' brani. Controlla connessione e spazio, poi riprova.');
+    } finally { busy = false; }
+  }
+  const saveButton = (label, d, tracks, asAlbum) => {
+    const b = el('button', label); b.type = 'button'; b.className = 'ia-save';
+    if (tracks.every(saved)) { b.textContent = '✓ Salvato'; b.disabled = true; }
+    b.onclick = () => save(d, tracks, asAlbum, b);
+    return b;
+  };
+
   function list() {
-    out.textContent = '';
-    say(results.length ? '' : 'Nessun risultato. Prova con meno parole o cambia sezione.');
-    results.forEach(d => row(one(d.title) || d.identifier, [one(d.creator), d.year].filter(Boolean).join(', '), () => open(d)));
+    seen.disconnect(); out.textContent = '';
+    say(results.length ? '' : 'Nessun risultato. Prova con meno parole.');
+    const grid = el('div', ''); grid.className = 'ia-grid'; out.append(grid);
+    results.forEach(d => {
+      const card = el('button', ''); card.type = 'button'; card.className = 'ia-card'; card.d = d;
+      card.tag = el('small', '…'); card.tag.className = 'ia-tag';
+      card.append(cover(d), card.tag, el('div', one(d.title) || d.identifier), el('small', [one(d.creator), d.year].filter(Boolean).join(', ')));
+      card.onclick = () => open(d);
+      grid.append(card); seen.observe(card);
+    });
   }
 
   async function open(d) {
-    const my = ++seq; say('Carico i brani…');
+    const my = ++seq; say('Carico…');
     try {
-      const m = await getJSON('https://archive.org/metadata/' + encodeURIComponent(d.identifier));
+      const m = await load(d);
       if (my !== seq) return;
-      const tracks = (m.files || []).filter(f => /\.mp3$/i.test(f.name) && f.private !== 'true')
-        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
-        .map(f => ({ id: 'ia:' + d.identifier + '/' + f.name, title: one(f.title) || f.name.split('/').pop().replace(/\.mp3$/i, ''), length: f.length, artist: one(f.creator) || one(d.creator),
-          audioData: 'https://archive.org/download/' + encodeURIComponent(d.identifier) + '/' + f.name.split('/').map(encodeURIComponent).join('/') }));
-      out.textContent = ''; say(tracks.length ? '' : 'Questo elemento non ha MP3 riproducibili.');
-      row('Torna ai risultati', '', () => { seq++; list(); });
-      out.append(el('h3', one(d.title) || d.identifier, one(d.creator)));
-      const link = (text, href) => { const a = el('a', text); a.href = href; a.target = '_blank'; a.rel = 'noopener'; const p = el('p', ''); p.append(a); out.append(p); };
+      const tracks = tracksOf(d, m);
+      say(tracks.length ? '' : 'Qui non ci sono MP3 da ascoltare.');
+      if (!tracks.length) return;
+      seen.disconnect(); out.textContent = '';
+      row('← Torna ai risultati', '', () => { seq++; list(); });
+      const head = el('div', ''); head.className = 'ia-head'; out.append(head);
+      head.append(cover(d), el('h3', one(d.title) || d.identifier), el('small', one(d.creator)));
+      const link = (text, href) => { const a = el('a', text); a.href = href; a.target = '_blank'; a.rel = 'noopener'; const p = el('p', ''); p.append(a); head.append(p); };
       link('Pagina originale su archive.org', 'https://archive.org/details/' + encodeURIComponent(d.identifier));
       const lic = one(m.metadata && m.metadata.licenseurl);
       if (/^https?:/.test(lic)) link('Licenza', lic);
+      tracks.forEach(t => { t.licence = lic; });
+      if (tracks.length > 1) {
+        row('▶ Ascolta tutto', '', () => play(tracks, tracks[0]));
+        out.append(saveButton('⤓ Salva il disco in libreria', d, tracks, true));
+      }
       tracks.forEach((t, i) => {
-        const n = String(t.length || '').split(':').reduce((sum, x) => sum * 60 + Number(x), 0) || 0;
-        t.seconds = n;
-        const time = n ? Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0') : '';
-        row(t.title, time, () => { say(''); app.playQueue(tracks, t); });
+        row((i + 1) + '. ' + t.title, clock(t.seconds), () => play(tracks, t));
+        const line = el('div', ''); line.className = 'ia-line';
+        line.append(out.lastChild, saveButton('⤓ Salva', d, [t], false)); out.append(line);
       });
+      if (tracks.length === 1) play(tracks, tracks[0]);
+      head.scrollIntoView({ block: 'nearest' });
     } catch (_) { if (my === seq) say('Impossibile caricare i brani. Riprova.'); }
   }
 
