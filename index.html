@@ -791,6 +791,7 @@
           <div class="menu-sec">App</div>
           <button type="button" id="btn-style" class="menu-row" role="menuitem" title="Change the look of the app">Style</button>
           <button type="button" id="btn-stats" class="menu-row" role="menuitem" title="Listening stats">Stats</button>
+          <button type="button" id="btn-reset" class="menu-row" role="menuitem" style="color:#ff4d4d" title="Remove collections and playlists, keep all tracks">Reset organization</button>
         </div>
       </div>
     </div>
@@ -2686,6 +2687,8 @@
         document.getElementById('btn-folder-move').onclick = () => this.folderMigrate();
         document.getElementById('folder-banner').onclick = () => this.folderReconnect();
         document.getElementById('btn-export').onclick = () => this.exportBackup();
+        document.getElementById('btn-reset').onclick = () => this.resetOrganization();
+        this.fixIOSPickers();
         document.getElementById('btn-export-new').onclick = () => this.exportBackupNew();
         document.getElementById('btn-import-trigger').onclick = () => document.getElementById('import-file-input').click();
         document.getElementById('import-file-input').onchange = (e) => this.importBackup(e);
@@ -2705,7 +2708,7 @@
         document.addEventListener('keydown', (e) => {
           if (e.key === 'Escape' && !setMenu.classList.contains('hidden')) { setOpen(false); setBtn.focus(); }
         });
-        ['btn-style', 'btn-stats', 'btn-folder-pick', 'btn-folder-scan', 'btn-folder-move'].forEach(id => document.getElementById(id).addEventListener('click', () => setOpen(false)));
+        ['btn-style', 'btn-stats', 'btn-reset', 'btn-folder-pick', 'btn-folder-scan', 'btn-folder-move'].forEach(id => document.getElementById(id).addEventListener('click', () => setOpen(false)));
 
         this.initCoverViewer();
         this.initVolume();
@@ -3296,8 +3299,46 @@
         document.getElementById('modal-track').classList.add('hidden');
       },
 
+      // iOS rende grigi (non selezionabili) alcuni file se c'e' il filtro "accept": lo togliamo e controlliamo dopo
+      fixIOSPickers() {
+        const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        if (!ios) return;
+        ['track-audio-file', 'track-lyrics-file', 'track-lyrics-multi', 'col-lyrics-files'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.removeAttribute('accept');
+        });
+      },
+
+      // Tiene solo i file audio e aggiunge il tipo MIME quando iOS non lo indica
+      audioFiles(list) {
+        const types = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', ogg: 'audio/ogg', opus: 'audio/ogg', aif: 'audio/aiff', aiff: 'audio/aiff', caf: 'audio/x-caf' };
+        return [...list].map(f => {
+          const type = types[f.name.split('.').pop().toLowerCase()];
+          if ((f.type || '').startsWith('audio/')) return f;
+          return type ? new File([f], f.name, { type }) : null;
+        }).filter(Boolean);
+      },
+
+      async resetOrganization() {
+        if (this.storageFailed) return;
+        // Con una cartella collegata ma non accessibile, il vecchio JSON tornerebbe alla riconnessione
+        if (this.dir && !this.dirOk) return alert('Reconnect the library folder first, then reset.');
+        if (!confirm('Are you sure you want to reset?\n\nAll collections and playlists (favorites included) will be removed. Your tracks stay.\n\nTip: make a Full backup first. This cannot be undone here.')) return;
+        this.data.collections = [];
+        this.data.playlists = [{ id: 'pl_preferiti', title: 'Favorites', desc: 'Your favorite tracks', trackIds: [] }];
+        // "unfiled" permette a un backup importato dopo di rimettere la traccia nella sua collection
+        this.data.tracks.forEach(t => { if (t.collectionId) { t.collectionId = null; t.unfiled = true; } });
+        clearTimeout(this._libTimer); this._libTimer = null;
+        await this.persistData();
+        try { await this.writeLibraryFile(); } catch (err) { console.warn('Library file:', err); alert('The library file in the folder could not be updated.'); }
+        this.goHome();
+        this.render();
+      },
+
       async saveTrack() {
-        const files = document.getElementById('track-audio-file').files;
+        const picked = document.getElementById('track-audio-file').files;
+        const files = this.audioFiles(picked);
+        if (picked.length && !files.length) return alert('Only audio files can be uploaded here.');
         const title = document.getElementById('track-title-input').value.trim();
         const bpm = document.getElementById('track-bpm-input').value.trim();
         const key = document.getElementById('track-key-input').value.trim();
@@ -4704,6 +4745,8 @@
         const key = this.audioKey(t.id);
         if (ctx.seen) ctx.seen.push(t.id);
         if (ctx.localIds.has(t.id)) {
+          const old = this.data.tracks.find(x => x.id === t.id);
+          if (old && old.unfiled && t.collectionId) { old.collectionId = t.collectionId; delete old.unfiled; ctx.relinked = true; }
           ctx.skipped++;
           if (audio && !ctx.audioKeys.has(key)) {
             await localforage.setItem(key, await this.dataUrlToBlob(audio));
@@ -4751,7 +4794,7 @@
           for (const p of pls) {
             if (!p || !p.id) continue;
             if (!ctx.plIds.has(p.id)) { ctx.plIds.add(p.id); ctx.newPlaylists.push(p); }
-            else if (ctx.sync) ctx.updPls.push(p);
+            else if (ctx.sync || (p.id === 'pl_preferiti' && !this.data.playlists.some(x => x.id === p.id && x.trackIds.length))) ctx.updPls.push(p);
           }
         };
 
@@ -4779,7 +4822,7 @@
           });
           if (!ctx.recognized) throw new Error('Invalid backup file');
 
-          if (ctx.newCols.length || ctx.newTracks.length || ctx.newPlaylists.length || ctx.updCols.length || ctx.updPls.length) {
+          if (ctx.newCols.length || ctx.newTracks.length || ctx.newPlaylists.length || ctx.updCols.length || ctx.updPls.length || ctx.relinked) {
             const uc = new Map(ctx.updCols.map(c => [c.id, c]));
             const up = new Map(ctx.updPls.map(p => [p.id, p]));
             // Preferiti: si uniscono (ordine del file, poi quelli solo locali) per non perdere i cuori messi su questo dispositivo
