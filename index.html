@@ -140,7 +140,12 @@
     .full-controls .btn-play svg { width: 26px; height: 26px; }
     .full-controls .btn-ctrl { width: 44px; height: 44px; opacity: .75; }
 
-    .full-cover { display: none; }
+    .full-cover { display: block; flex: 0 1 auto; min-height: 0; width: min(100%, 36vh, 360px); aspect-ratio: 1; align-self: center; border-radius: 8px; background: var(--soft) center / cover no-repeat; }
+    .full-cover.is-alpha { background-color: transparent; background-size: contain; }
+    #full-player:not(.lyrics-on) .full-meta { text-align: center; }
+    #full-player:not(.lyrics-on) .full-title { font-size: clamp(24px, 4.5vw, 40px); }
+    #full-player.lyrics-on .full-cover { display: none; }
+    @media (max-height: 500px) { #full-player .full-cover { display: none; } }
     .full-lcd { display: contents; }
 
     .storage-info { margin-top: 56px; font-size: 12px; color: var(--mute); }
@@ -671,12 +676,12 @@
         </div>
       </div>
       <div class="full-body">
-        <div id="full-cover" class="full-cover" aria-hidden="true"></div>
         <div class="full-lcd">
         <div class="full-meta">
           <div id="full-title" class="full-title mq">Track</div>
           <div id="full-sub" class="full-sub">--</div>
         </div>
+        <div id="full-cover" class="full-cover" aria-hidden="true"></div>
         <div id="full-lyrics" class="full-lyrics"></div>
         <div id="ly-sync" class="ly-sync"><button type="button" id="ly-earlier" class="btn">Sooner 0.5s</button><span id="ly-shift">0.0s</span><button type="button" id="ly-later" class="btn">Later 0.5s</button></div>
         <div id="full-wave-holder"></div>
@@ -1708,7 +1713,7 @@
       setWaveMode(full) {
         try {
           this.wavesurfer.setOptions(full
-            ? { height: document.getElementById('full-player').classList.contains('lyrics-on') ? 72 : (document.documentElement.getAttribute('data-skin') === 'quartz' ? (window.innerWidth <= 520 ? 84 : 120) : (window.innerWidth <= 520 ? 150 : 220)), minPxPerSec: 70, barWidth: 3, barGap: 3, barRadius: 3 }
+            ? { height: document.getElementById('full-player').classList.contains('lyrics-on') ? 40 : 56, minPxPerSec: 0, barWidth: 2, barGap: 2, barRadius: 2 }
             : { height: 30, minPxPerSec: 0, barWidth: 2, barGap: 2, barRadius: 2 });
         } catch (err) { console.warn('Waveform resize:', err); }
       },
@@ -3108,7 +3113,7 @@
         const full = document.getElementById('full-sub');
         if (full && !document.getElementById('full-fav-btn')) {
           const b = document.getElementById('player-fav-btn').cloneNode(true);
-          b.id = 'full-fav-btn'; b.style.marginTop = '12px'; b.style.alignSelf = 'flex-start';
+          b.id = 'full-fav-btn'; b.style.marginTop = '12px'; b.style.alignSelf = 'center';
           full.after(b);
         }
         this.syncFav();
