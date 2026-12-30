@@ -526,6 +526,25 @@
     </section>
 
     <!-- LIBRARY VIEW -->
+    <section id="view-discover" style="display:none;">
+      <style>
+        #view-discover form{display:flex;flex-wrap:wrap;gap:8px}
+        #view-discover :is(input,select,button){background:none;color:inherit;font:inherit;border:1px solid var(--line);border-radius:8px;padding:10px}
+        #view-discover input{flex:1 1 180px;min-width:0}
+        #view-discover option{color:#000}
+        #view-discover .ia-row{display:block;width:100%;text-align:left;margin-top:8px;overflow-wrap:anywhere}
+        #view-discover small{display:block;color:var(--mute)}
+        #view-discover a{color:inherit}
+      </style>
+      <form id="ia-form">
+        <input id="ia-q" type="search" placeholder="Artista, titolo, luogo" aria-label="Cerca su Internet Archive">
+        <select id="ia-type" aria-label="Dove cercare"><option value="live">Concerti dal vivo</option><option value="cc">Creative Commons e pubblico dominio</option></select>
+        <button>Cerca</button>
+      </form>
+      <p id="ia-status" aria-live="polite"><small>Ascolta registrazioni da Internet Archive. Solo per uso personale e non commerciale.</small></p>
+      <div id="ia-out"></div>
+    </section>
+
     <section id="view-library" style="display:none;">
       <!-- Header allineato al centro come le altre schermate -->
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 24px;">
@@ -576,6 +595,7 @@
     <button id="nav-btn-playlists" class="bottom-nav-btn" onclick="app.switchTab('playlists')">Playlists</button>
     <button id="nav-btn-library" class="bottom-nav-btn" onclick="app.switchTab('library')">Library</button>
     <button id="nav-btn-artists" class="bottom-nav-btn" onclick="app.switchTab('artists')">Artists</button>
+    <button id="nav-btn-discover" class="bottom-nav-btn" onclick="app.switchTab('discover')">Scopri</button>
   </nav>
 
   <!-- PLAYER GLOBALE -->
@@ -2487,7 +2507,7 @@
       resetListen() { this._listenAcc = 0; this._listenDone = false; this._lastT = null; },
       trackListen(t) {
         const last = this._lastT; this._lastT = t;
-        if (this._listenDone || !this.currentTrackId || !this.wavesurfer.isPlaying()) return;
+        if (this._listenDone || !this.currentTrackId || String(this.currentTrackId).startsWith('ia:') || !this.wavesurfer.isPlaying()) return;
         const d = t - (last == null ? t : last);
         if (d > 0 && d < 1.5) this._listenAcc = (this._listenAcc || 0) + d;
         const dur = this.wavesurfer.getDuration() || 0;
@@ -2707,7 +2727,7 @@
               this.currentArtist = null;
               this.currentCollectionId = null;
               this.currentPlaylistId = null;
-              ['view-collections', 'view-collection-detail', 'view-playlists', 'view-playlist-detail', 'view-library', 'view-artists', 'view-artist-detail'].forEach(id => {
+              ['view-collections', 'view-collection-detail', 'view-playlists', 'view-playlist-detail', 'view-library', 'view-artists', 'view-artist-detail', 'view-discover'].forEach(id => {
                 document.getElementById(id).style.display = 'none';
               });
               if (type === 'collection') this.openCollectionDetail(item.id);
@@ -2766,7 +2786,7 @@
         this.currentArtist = null;
         document.getElementById('breadcrumb').style.display = 'none';
 
-        ['view-collections', 'view-collection-detail', 'view-playlists', 'view-playlist-detail', 'view-library', 'view-artists', 'view-artist-detail'].forEach(id => {
+        ['view-collections', 'view-collection-detail', 'view-playlists', 'view-playlist-detail', 'view-library', 'view-artists', 'view-artist-detail', 'view-discover'].forEach(id => {
           document.getElementById(id).style.display = 'none';
         });
 
@@ -2774,6 +2794,7 @@
         if (tab === 'playlists') document.getElementById('view-playlists').style.display = 'block';
         if (tab === 'library') document.getElementById('view-library').style.display = 'block';
         if (tab === 'artists') document.getElementById('view-artists').style.display = 'block';
+        if (tab === 'discover') document.getElementById('view-discover').style.display = 'block';
 
         document.querySelectorAll('.bottom-nav-btn').forEach(btn => btn.classList.remove('active'));
         const btn = document.getElementById('nav-btn-' + tab);
@@ -3709,8 +3730,14 @@
         this.currentTrackId = track.id;
         let cached = null;
         try { cached = await localforage.getItem('peaks_' + track.id); } catch (_) {}
-        this.peaksCached = !!cached;
+        const online = String(track.id).startsWith('ia:');
+        this.peaksCached = !!cached || online;
+        // con il soft clip attivo l'audio remoto va richiesto in CORS, altrimenti resta muto
+        const media = this.wavesurfer.getMediaElement();
+        if (online && this.sc.ctx) media.crossOrigin = 'anonymous'; else media.removeAttribute('crossorigin');
         if (cached && cached.peaks && cached.duration) this.wavesurfer.load(src, cached.peaks, cached.duration);
+        // online: forma d'onda segnaposto, così il file va in streaming invece di essere scaricato tutto
+        else if (online) this.wavesurfer.load(src, [Array.from({ length: 400 }, () => 0.3)], track.seconds || 1);
         else this.wavesurfer.load(src);
         this.render();
       },
@@ -4597,5 +4624,75 @@
       });
     }
   </script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const out = $('ia-out');
+  const one = v => [].concat(v || [])[0] || '';
+  let seq = 0, results = [];
+  const say = t => { $('ia-status').textContent = t; };
+  const el = (tag, text, sub) => {
+    const e = document.createElement(tag); e.textContent = text;
+    if (sub) { const s = document.createElement('small'); s.textContent = sub; e.append(s); }
+    return e;
+  };
+  const row = (text, sub, fn) => { const b = el('button', text, sub); b.className = 'ia-row'; b.type = 'button'; b.onclick = fn; out.append(b); };
+  const getJSON = async u => { const r = await fetch(u); if (!r.ok) throw new Error(r.status); return r.json(); };
+
+  $('ia-form').onsubmit = async ev => {
+    ev.preventDefault();
+    const words = $('ia-q').value.replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return say('Scrivi cosa cercare.');
+    const scope = $('ia-type').value === 'live' ? 'collection:etree' : '(mediatype:audio AND licenseurl:*creativecommons*)';
+    const q = scope + ' AND -collection:stream_only AND ' + words.map(w => '"' + w + '"').join(' AND ');
+    const p = new URLSearchParams({ q, rows: 30, output: 'json' });
+    ['identifier', 'title', 'creator', 'year', 'licenseurl'].forEach(f => p.append('fl[]', f));
+    p.append('sort[]', 'downloads desc');
+    const my = ++seq; out.textContent = ''; say('Cerco…');
+    try {
+      const data = await getJSON('https://archive.org/advancedsearch.php?' + p);
+      if (my !== seq) return;
+      results = data.response.docs; list();
+    } catch (_) { if (my === seq) say('Ricerca non riuscita. Controlla la connessione e riprova.'); }
+  };
+
+  function list() {
+    out.textContent = '';
+    say(results.length ? '' : 'Nessun risultato. Prova con meno parole o cambia sezione.');
+    results.forEach(d => row(one(d.title) || d.identifier, [one(d.creator), d.year].filter(Boolean).join(', '), () => open(d)));
+  }
+
+  async function open(d) {
+    const my = ++seq; say('Carico i brani…');
+    try {
+      const m = await getJSON('https://archive.org/metadata/' + encodeURIComponent(d.identifier));
+      if (my !== seq) return;
+      const tracks = (m.files || []).filter(f => /\.mp3$/i.test(f.name) && f.private !== 'true')
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+        .map(f => ({ id: 'ia:' + d.identifier + '/' + f.name, title: one(f.title) || f.name.split('/').pop().replace(/\.mp3$/i, ''), length: f.length, artist: one(f.creator) || one(d.creator),
+          audioData: 'https://archive.org/download/' + encodeURIComponent(d.identifier) + '/' + f.name.split('/').map(encodeURIComponent).join('/') }));
+      out.textContent = ''; say(tracks.length ? '' : 'Questo elemento non ha MP3 riproducibili.');
+      row('Torna ai risultati', '', () => { seq++; list(); });
+      out.append(el('h3', one(d.title) || d.identifier, one(d.creator)));
+      const link = (text, href) => { const a = el('a', text); a.href = href; a.target = '_blank'; a.rel = 'noopener'; const p = el('p', ''); p.append(a); out.append(p); };
+      link('Pagina originale su archive.org', 'https://archive.org/details/' + encodeURIComponent(d.identifier));
+      const lic = one(m.metadata && m.metadata.licenseurl);
+      if (/^https?:/.test(lic)) link('Licenza', lic);
+      tracks.forEach((t, i) => {
+        const n = String(t.length || '').split(':').reduce((sum, x) => sum * 60 + Number(x), 0) || 0;
+        t.seconds = n;
+        const time = n ? Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0') : '';
+        row(t.title, time, () => { say(''); app.playQueue(tracks, t); });
+      });
+    } catch (_) { if (my === seq) say('Impossibile caricare i brani. Riprova.'); }
+  }
+
+  // se un brano online non parte, lo si dice qui
+  const hook = () => app.wavesurfer ? app.wavesurfer.on('error', () => {
+    if (String(app.currentTrackId).startsWith('ia:')) say('Questo brano non si riesce a riprodurre. Scegline un altro.');
+  }) : setTimeout(hook, 500);
+  hook();
+})();
+</script>
 </body>
 </html>
